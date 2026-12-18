@@ -1,0 +1,25 @@
+{
+  "name": "mac-computer-use",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A local, macOS-only computer-use agent. GPT-6.3 Astra on Amazon Bedrock decides; local code verifies, asks and acts.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "os": [
+    "darwin"
+  ],
+  "bin": {
+    "computer-use": "bin/computer-use.js"
+  },
+  "scripts": {
+    "start": "node bin/computer-use.js",
+    "doctor": "node bin/computer-use.js --doctor",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "^3.1193.0",
+    "koffi": "^3.5.1"
+  }
+}
