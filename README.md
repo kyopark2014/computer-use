@@ -1,6 +1,6 @@
-# mac-computer-use
+# Computer Use
 
-내 Mac에서 로컬로 실행하는 **computer-use 에이전트**입니다. 말(텍스트)로 지시하면 화면을 보고 앱을 열고, 클릭하고, 스크롤하고, 타이핑합니다.
+Mac에서 로컬로 실행하는 **computer-use 에이전트**입니다. 텍스트로 지시하면 화면을 보고 앱을 열고, 클릭하고, 스크롤하고, 타이핑합니다.
 [Opensky](https://github.com/saadkamal/opensky)의 설계(모델은 제안만, 로컬 코드가 검증·승인·실행)를 가져와 **macOS 전용 + AWS Bedrock 단일 모델**로 단순화했습니다.
 
 | 항목 | 값 |
