@@ -162,25 +162,30 @@ AWS_PROFILE=work node bin/computer-use.js --ask matters "…"
 
 ## 3. 시스템 구성
 
-```
-┌──────────────────────── 내 Mac (로컬) ─────────────────────────┐
-│                                                                │
-│  bin/computer-use.js  ── CLI, 승인 프롬프트, Ctrl+C            │
-│          │                                                     │
-│          ▼                                                     │
-│  src/agent.js  ── 루프: 스크린샷→모델→검증→(승인)→실행→스크린샷 │
-│     │        │                │                                │
-│     │        │                ▼                                │
-│     │        │         src/executor.js ── 입력 직전 재확인·실행 │
-│     │        │            │        │           │               │
-│     │        ▼            ▼        ▼           ▼               │
-│     │   src/tools.js  src/guard.js  src/mac/quartz.js (입력)   │
-│     │   (스키마·검증)  (승인·재시도)  src/mac/ax.js    (컨트롤)  │
-│     │                              src/mac/screen.js (화면)    │
-│     ▼                                                          │
-│  src/bedrock.js ──────────────► Amazon Bedrock (Converse)      │
-│  (SigV4, AWS 자격증명 체인)        GPT-6.1 Terra                 │
-└────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+  subgraph mac["내 Mac (로컬)"]
+    cli["bin/computer-use.js<br/>CLI, 승인 프롬프트, Ctrl+C"]
+    agent["src/agent.js<br/>루프: 스크린샷→모델→검증→(승인)→실행→스크린샷"]
+    tools["src/tools.js<br/>스키마·검증"]
+    bedrock["src/bedrock.js<br/>SigV4, AWS 자격증명 체인"]
+    executor["src/executor.js<br/>입력 직전 재확인·실행"]
+    guard["src/guard.js<br/>승인·재시도"]
+    quartz["src/mac/quartz.js<br/>입력"]
+    ax["src/mac/ax.js<br/>컨트롤"]
+    screen["src/mac/screen.js<br/>화면"]
+
+    cli --> agent
+    agent --> tools
+    agent --> bedrock
+    agent --> executor
+    executor --> guard
+    executor --> quartz
+    executor --> ax
+    executor --> screen
+  end
+
+  bedrock --> aws["Amazon Bedrock (Converse)<br/>GPT-6.1 Terra"]
 ```
 
 ### 역할 분리 원칙
