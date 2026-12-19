@@ -10,6 +10,7 @@ module.exports = {
   // Keyboard activity and held mouse buttons always are. CU_STRICT_POINTER=1
   // also pauses when the pointer moves more than 6 points on its own.
   strictPointer: env.CU_STRICT_POINTER === "1",
+  timing: env.CU_TIMING === "1", // print per-turn model/action time
   maxTurns: 20, // model round trips per request
   maxSteps: 8, // actions per tool call
   maxTokens: 2000,

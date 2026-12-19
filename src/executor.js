@@ -45,7 +45,9 @@ class Executor {
     // while the model was thinking is not a takeover of this batch.
     this.last = q.cursor();
     for (const [i, step] of steps.entries()) {
+      const ts = performance.now();
       const note = await this.runStep(step, display, signal, i < steps.length - 1);
+      if (cfg.timing) this.log(`      · ${step.action} ${Math.round(performance.now() - ts)}ms`);
       if (note.text) notes.push(note.text);
       if (note.stop) break;
     }
@@ -64,7 +66,7 @@ class Executor {
       const { ask, kind } = this.guard.review(step, item);
       let before;
       if (ask) {
-        before = await this.screen.snapshot();
+        before = this.screen.snapshot();
         const ok = await this.approve({ step, item, kind, app: front }, signal);
         signal.throwIfAborted();
         if (!ok) throw Error("Action cancelled");
@@ -85,7 +87,7 @@ class Executor {
         this.last = q.cursor(); // approving may have moved the mouse
         this.checkTakeover(signal);
       }
-      const before2 = before?.thumb ?? (mutates(step) ? (await this.screen.snapshot()).thumb : null);
+      const before2 = before?.thumb ?? (mutates(step) ? (this.screen.snapshot()).thumb : null);
       this.checkTakeover(signal);
       await this.perform(step, point, item, display);
       return await this.settle(step, before2, more);
@@ -115,16 +117,29 @@ class Executor {
     q.click(point, opts);
     this.last = point;
   }
-  // Wait for the screen to react, then say whether it did.
+  // Wait for the screen to react, then say whether it did. The screen is
+  // sampled every 40 ms, so a quick reaction ends the wait at once. It must
+  // also hold still for two samples, so a half-drawn page isn't reported early.
+  // Without any change the wait lasts as long as the old fixed delays did
+  // (open: 900 + 500 ms, other steps: 350 + 500 ms), so nothing is judged
+  // "no effect" sooner than before.
   async settle(step, before, more) {
     if (!mutates(step)) return { text: "" };
-    await sleep(step.action === "open" ? 900 : 350);
-    let shot = await this.screen.snapshot();
-    let changed = before ? this.screen.changed(before, shot.thumb) : true;
-    if (!changed) {
-      await sleep(500);
-      shot = await this.screen.snapshot();
-      changed = this.screen.changed(before, shot.thumb);
+    const limit = (step.action === "open" ? 900 : 350) + 500;
+    const started = performance.now();
+    let changed = !before; // nothing to compare with: assume it did
+    let latest = before;
+    let steady = 0;
+    while (before && performance.now() - started < limit) {
+      await sleep(40);
+      const now = this.screen.snapshot().thumb;
+      if (this.screen.changed(before, now)) {
+        // The first changed sample starts the count; later ones must match it.
+        steady = changed && latest !== before && !this.screen.changed(latest, now) ? steady + 1 : 0;
+        changed = true;
+        latest = now;
+        if (steady >= 2) break; // changed, and has stopped moving
+      }
     }
     this.guard.after(step, changed);
     if (changed) return { text: "The screen changed. Check the result in the new image before continuing." };

@@ -33,7 +33,7 @@ async function main() {
   if (args.includes("--help") || args.includes("-h")) {
     console.log(`Usage: computer-use [--ask auto|all|matters|never] [--doctor] ["request"]
   No request starts an interactive session. Ctrl+C stops the current task; again to quit.
-  Env: CU_MODEL_ID, CU_AWS_REGION, AWS_PROFILE, CU_ASK`);
+  Env: CU_MODEL_ID, CU_AWS_REGION, AWS_PROFILE, CU_ASK, CU_TIMING=1, CU_STRICT_POINTER=1`);
     return;
   }
   if (args.includes("--doctor")) return doctor();

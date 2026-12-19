@@ -1,32 +1,104 @@
 "use strict";
-// Screenshot of the primary display. Returns a JPEG for the model and a tiny
-// grayscale thumbnail used locally to tell whether the screen changed.
-// Only the system screencapture and sips tools run, with fixed arguments.
-const { execFile } = require("node:child_process");
-const { promisify } = require("node:util");
-const fs = require("node:fs/promises");
-const os = require("node:os");
-const path = require("node:path");
-const run = promisify(execFile);
+// Screenshot of the main display, all in memory: CoreGraphics grabs the pixels,
+// scales them, and ImageIO encodes the JPEG. No child process and no temp files.
+// Returns a JPEG for the model and a tiny thumbnail used locally to tell
+// whether the screen changed.
+const ffi = require("koffi");
 
+const cg = ffi.load("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices");
+const cf = ffi.load("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation");
+const io = ffi.load("/System/Library/Frameworks/ImageIO.framework/ImageIO");
+
+const Rect = ffi.struct("CUScreenRect", { x: "double", y: "double", w: "double", h: "double" });
+const f = {
+  mainId: cg.func("uint32_t CGMainDisplayID()"),
+  grab: cg.func("void *CGDisplayCreateImage(uint32_t)"),
+  width: cg.func("size_t CGImageGetWidth(void *)"),
+  height: cg.func("size_t CGImageGetHeight(void *)"),
+  space: cg.func("void *CGColorSpaceCreateDeviceRGB()"),
+  context: cg.func("void *CGBitmapContextCreate(void *, size_t, size_t, size_t, size_t, void *, uint32_t)"),
+  draw: cg.func("void CGContextDrawImage(void *, CUScreenRect, void *)"),
+  quality: cg.func("void CGContextSetInterpolationQuality(void *, int)"),
+  pixels: cg.func("void *CGBitmapContextGetData(void *)"),
+  snapshot: cg.func("void *CGBitmapContextCreateImage(void *)"),
+  release: cf.func("void CFRelease(void *)"),
+  dataNew: cf.func("void *CFDataCreateMutable(void *, long)"),
+  dataLen: cf.func("long CFDataGetLength(void *)"),
+  dataPtr: cf.func("void *CFDataGetBytePtr(void *)"),
+  string: cf.func("void *CFStringCreateWithCString(void *, const char *, uint32_t)"),
+  number: cf.func("void *CFNumberCreate(void *, int, const void *)"),
+  dictNew: cf.func("void *CFDictionaryCreateMutable(void *, long, void *, void *)"),
+  dictSet: cf.func("void CFDictionarySetValue(void *, void *, void *)"),
+  dest: io.func("void *CGImageDestinationCreateWithData(void *, void *, size_t, void *)"),
+  add: io.func("void CGImageDestinationAddImage(void *, void *, void *)"),
+  finish: io.func("bool CGImageDestinationFinalize(void *)"),
+};
+const UTF8 = 0x08000100;
+const RGBA = 0x2002; // premultiplied first, 32-bit little endian
 const THUMB = { w: 64, h: 36 };
+const JPEG_QUALITY = 0.7;
 
-async function capture(width = 1280) {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cu-"));
-  const raw = path.join(dir, "raw.jpg");
-  const jpg = path.join(dir, "out.jpg");
-  const bmp = path.join(dir, "thumb.bmp");
+// Constants live for the whole process.
+const jpegType = f.string(null, "public.jpeg", UTF8);
+const qualityKey = f.string(null, "kCGImageDestinationLossyCompressionQuality", UTF8);
+const qualityValue = (() => {
+  const b = Buffer.alloc(8);
+  b.writeDoubleLE(JPEG_QUALITY);
+  return f.number(null, 6, b); // kCFNumberFloat64Type
+})();
+const colorSpace = f.space();
+
+// Draw `image` scaled to w x h into a new bitmap context. Caller releases it.
+function scaled(image, w, h) {
+  const ctx = f.context(null, w, h, 8, w * 4, colorSpace, RGBA);
+  if (!ctx) throw Error("Couldn’t create an image buffer");
+  f.quality(ctx, 3); // high
+  f.draw(ctx, { x: 0, y: 0, w, h }, image);
+  return ctx;
+}
+function encodeJpeg(image) {
+  const data = f.dataNew(null, 0);
+  const out = f.dest(data, jpegType, 1, null);
+  const options = f.dictNew(null, 0, null, null);
+  f.dictSet(options, qualityKey, qualityValue);
+  f.add(out, image, options);
   try {
-    // -m main display only, -x no sound.
-    await run("/usr/sbin/screencapture", ["-x", "-m", "-t", "jpg", raw], { timeout: 8000 });
-    await Promise.all([
-      run("/usr/bin/sips", ["-Z", String(width), "-s", "formatOptions", "70", raw, "--out", jpg], { timeout: 8000 }),
-      run("/usr/bin/sips", ["-z", String(THUMB.h), String(THUMB.w), "-s", "format", "bmp", raw, "--out", bmp], { timeout: 8000 }),
-    ]);
-    const [image, thumb] = await Promise.all([fs.readFile(jpg), fs.readFile(bmp)]);
-    return { image, thumb: thumb.subarray(54) }; // skip the 54-byte BMP header
+    if (!f.finish(out)) throw Error("Couldn’t encode the screenshot");
+    return Buffer.from(ffi.decode(f.dataPtr(data), "uint8_t", f.dataLen(data)));
   } finally {
-    fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+    [options, out, data].forEach(f.release);
+  }
+}
+// Grayscale 64x36 from the BGRA thumbnail: one byte per pixel.
+function gray(ctx) {
+  const raw = Buffer.from(ffi.decode(f.pixels(ctx), "uint8_t", THUMB.w * THUMB.h * 4));
+  const out = Buffer.alloc(THUMB.w * THUMB.h);
+  for (let i = 0; i < out.length; i++)
+    out[i] = (raw[i * 4] * 29 + raw[i * 4 + 1] * 150 + raw[i * 4 + 2] * 77) >> 8;
+  return out;
+}
+
+// { image: JPEG Buffer (long side <= width), thumb: Buffer } of the main display.
+// `thumbOnly` skips the JPEG when only a change check is needed.
+function capture(width = 1280, { thumbOnly = false } = {}) {
+  const shot = f.grab(f.mainId());
+  if (!shot) throw Error("Couldn’t capture the screen. Check Screen Recording permission.");
+  const cleanup = [shot];
+  try {
+    const sw = f.width(shot), sh = f.height(shot);
+    const long = Math.max(sw, sh);
+    const k = Math.min(1, width / long);
+    const small = scaled(shot, THUMB.w, THUMB.h);
+    cleanup.push(small);
+    const thumb = gray(small);
+    if (thumbOnly) return { image: null, thumb };
+    const big = scaled(shot, Math.round(sw * k), Math.round(sh * k));
+    cleanup.push(big);
+    const picture = f.snapshot(big);
+    cleanup.push(picture);
+    return { image: encodeJpeg(picture), thumb };
+  } finally {
+    cleanup.forEach(f.release);
   }
 }
 // Fraction of thumbnail bytes that differ noticeably. A ticking clock stays
@@ -38,4 +110,4 @@ function difference(a, b) {
   return changed / a.length;
 }
 const CHANGED = 0.004;
-module.exports = { capture, difference, CHANGED };
+module.exports = { capture, difference, CHANGED, THUMB };

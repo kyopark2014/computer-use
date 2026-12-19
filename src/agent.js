@@ -14,18 +14,18 @@ class Agent {
     this.history = []; // messages kept across requests for follow-ups
     this.guard = new Guard({ mode, hostApp: ax.frontApp() });
     this.last = null;
-    const snap = { snapshot: () => this.snap(), changed: (a, b) => screen.difference(a, b) > screen.CHANGED };
+    // Change checks need only the tiny thumbnail, not a JPEG for the model.
+    const snap = { snapshot: () => screen.capture(cfg.shotWidth, { thumbOnly: true }), changed: (a, b) => screen.difference(a, b) > screen.CHANGED };
     this.executor = new Executor({ guard: this.guard, approve, log, screen: snap });
   }
-  async snap() {
-    this.last = await screen.capture(cfg.shotWidth);
-    return this.last;
+  snap() {
+    return (this.last = screen.capture(cfg.shotWidth));
   }
   // Returns the model's final text. Throws "Paused · …" errors for the CLI to show.
   async ask(text, signal) {
     this.guard.reset();
     const messages = (this.history = this.history.slice(-12));
-    const first = await this.snap();
+    const first = this.snap();
     messages.push({ role: "user", content: [{ text }, image(first.image)] });
     const seen = new Set();
     try {
@@ -33,12 +33,14 @@ class Agent {
         signal.throwIfAborted();
         this.log("  … thinking");
         let reply;
+        const t0 = performance.now();
         try {
           reply = await converse(messages, signal);
         } catch (e) {
           if (signal.aborted) throw Error("Stopped");
           throw Error(explain(e));
         }
+        const tModel = performance.now() - t0;
         messages.push(reply.message);
         const uses = reply.message.content.filter((b) => b.toolUse).map((b) => b.toolUse);
         if (!uses.length) {
@@ -55,7 +57,9 @@ class Agent {
         try {
           // The whole batch is validated before the first action runs.
           const steps = validate(use.input?.steps);
+          const t1 = performance.now();
           result = await this.executor.runBatch(steps, signal);
+          if (cfg.timing) this.log(`    ⏱ model ${Math.round(tModel)}ms · actions ${Math.round(performance.now() - t1)}ms`);
         } catch (e) {
           if (signal.aborted) throw Error("Stopped");
           // Stop, takeover, a refusal or a changed target all end the request.
@@ -63,7 +67,7 @@ class Agent {
           result = "Error: " + e.message; // invalid arguments etc. go back to the model
           status = "error";
         }
-        const shot = await this.snap();
+        const shot = this.snap();
         this.guard.freshScreen();
         messages.push({
           role: "user",
