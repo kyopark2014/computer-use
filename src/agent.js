@@ -7,6 +7,7 @@ const { Guard } = require("./guard");
 const { Executor } = require("./executor");
 const screen = require("./mac/screen");
 const ax = require("./mac/ax");
+const q = require("./mac/quartz");
 
 class Agent {
   constructor({ approve, log = console.log, mode = cfg.askMode } = {}) {
@@ -18,8 +19,17 @@ class Agent {
     const snap = { snapshot: () => screen.capture(cfg.shotWidth, { thumbOnly: true }), changed: (a, b) => screen.difference(a, b) > screen.CHANGED };
     this.executor = new Executor({ guard: this.guard, approve, log, screen: snap });
   }
+  // Screenshot for the model. Only the front window is sent (unless it is this
+  // terminal or its frame is unknown); `area` is the part of the display the
+  // picture shows, in points, so 0-1000 positions map back to the right place.
   snap() {
-    return (this.last = screen.capture(cfg.shotWidth));
+    const display = q.display();
+    const app = ax.frontApp();
+    const region = cfg.windowOnly && app && app !== this.guard.hostApp ? screen.regionOf(ax.frontWindowFrame(), display) : null;
+    const shot = screen.capture(cfg.shotWidth, { region, display });
+    shot.area = shot.cropped ? region : display;
+    this.executor.setArea(shot.area);
+    return (this.last = shot);
   }
   // Returns the model's final text. Throws "Paused · …" errors for the CLI to show.
   async ask(text, signal) {
@@ -41,6 +51,10 @@ class Agent {
           throw Error(explain(e));
         }
         const tModel = performance.now() - t0;
+        // A thinking block is signed against the exact conversation before it. The
+        // history is edited later (old screenshots are dropped), so the signature
+        // would no longer match: keep only text and tool calls.
+        reply.message.content = reply.message.content.filter((b) => !b.reasoningContent);
         messages.push(reply.message);
         const uses = reply.message.content.filter((b) => b.toolUse).map((b) => b.toolUse);
         if (!uses.length) {

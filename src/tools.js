@@ -16,7 +16,8 @@ const toolSpec = {
   description:
     `Perform 1-${maxSteps} ordered actions on the Mac desktop per call. ` +
     "All positions use 0 to 1000 on each axis of the screenshot (x right, y down). " +
-    "Look at the new screenshot before sending the next batch.",
+    "Chain every step you are sure of; end the call before a click whose target only appears after an earlier step (menu, dialog, page load). " +
+    "Clicks after a step that changed the screen are skipped. Then look at the new screenshot before sending the next batch.",
   inputSchema: {
     json: {
       type: "object",

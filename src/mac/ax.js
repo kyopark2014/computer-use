@@ -13,6 +13,8 @@ const g = {
   perform: lib.func("int AXUIElementPerformAction(void *, void *)"),
   timeout: lib.func("int AXUIElementSetMessagingTimeout(void *, float)"),
   pid: lib.func("int AXUIElementGetPid(void *, _Out_ int *)"),
+  app: lib.func("void *AXUIElementCreateApplication(int)"),
+  axValue: lib.func("bool AXValueGetValue(void *, int, _Out_ double *)"),
   mk: cf.func("void *CFStringCreateWithCString(void *, const char *, uint32_t)"),
   get: cf.func("bool CFStringGetCString(void *, void *, long, uint32_t)"),
   typeOf: cf.func("unsigned long CFGetTypeID(void *)"),
@@ -86,4 +88,43 @@ function frontApp() {
     return "";
   }
 }
-module.exports = { controlAt, pressable, press, free, frontApp };
+
+// Process id of the app in front, or 0 when unknown.
+function frontPid() {
+  try {
+    const run = (args) => execFileSync("/usr/bin/lsappinfo", args, { encoding: "utf8", timeout: 400 });
+    const asn = run(["front"]).trim();
+    const out = asn ? run(["info", "-only", "pid", asn]) : "";
+    const m = /"pid"=(\d+)/.exec(out) || /\bpid\s*=\s*(\d+)/.exec(out);
+    return m ? +m[1] : 0;
+  } catch {
+    return 0;
+  }
+}
+// { x, y, w, h } of an AX element (points), or null.
+function frame(el) {
+  const num = (name, type) => {
+    const ref = read(el, name);
+    if (!ref) return null;
+    const out = [0, 0];
+    const ok = g.axValue(ref, type, out);
+    g.release(ref);
+    return ok ? out : null;
+  };
+  const p = num("AXPosition", 1), sz = num("AXSize", 2);
+  return p && sz ? { x: p[0], y: p[1], w: sz[0], h: sz[1] } : null;
+}
+// Frame (points) of the front app's focused window, or null.
+function frontWindowFrame(pid = frontPid()) {
+  if (!pid || !permissions().accessibility) return null;
+  const root = g.app(pid);
+  g.timeout(root, 0.25);
+  try {
+    const win = read(root, "AXFocusedWindow") || read(root, "AXMainWindow");
+    if (!win) return null;
+    try { return frame(win); } finally { g.release(win); }
+  } finally {
+    g.release(root);
+  }
+}
+module.exports = { controlAt, pressable, press, free, frontApp, frontPid, frontWindowFrame };

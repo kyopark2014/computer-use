@@ -6,7 +6,7 @@ Mac에서 로컬로 실행하는 **computer-use 에이전트**입니다. 텍스�
 | 항목 | 값 |
 |---|---|
 | 플랫폼 | macOS (Apple Silicon 확인), Node.js ≥ 24 |
-| 기본 모델 | **GPT-6.1 Terra** (`us.openai.gpt-6.1-terra`, Amazon Bedrock Converse API) |
+| 기본 모델 | **GPT-6.1 Terra** (`us.openai.gpt-6.1-terra`, Amazon Bedrock Converse API). `--model ID`, 대화 중 `/model ID`, `CU_MODEL_ID`로 교체 가능(예: `us.anthropic.claude-sonnet-5-6`) |
 | 인증 | AWS 표준 자격증명 체인 (`AWS_PROFILE`, SSO, 환경변수, `~/.aws`) — 코드/파일에 키를 저장하지 않음 |
 | 실행 위치 | 내 컴퓨터 (터미널 CLI). 서버 없음 |
 | 외부로 나가는 것 | 스크린샷(JPEG)과 요청 텍스트 → Bedrock 만. 그 외 목적지 없음 |
@@ -42,7 +42,7 @@ node bin/computer-use.js              # 대화형 시작
 
 ### 사전 준비
 1. **AWS 자격증명**: `aws sts get-caller-identity`가 성공해야 합니다. SSO라면 `aws sso login`.
-2. **Bedrock 모델 접근**: 리전(기본 `us-west-2`)에서 `openai.gpt-6.1-terra`를 사용할 수 있어야 합니다.
+2. **Bedrock 모델 접근**: 리전(기본 `us-west-2`)에서 `openai.gpt-6.1-terra`(또는 `CU_MODEL_ID`로 고른 모델)를 사용할 수 있어야 합니다.
    IAM에는 `bedrock:InvokeModel` 권한이 필요하며, 크로스 리전 프로필(`us.…`)을 쓰므로 프로필과 대상 리전 모델 모두에 허용되어야 합니다.
 3. **macOS 권한** (시스템 설정 → 개인정보 보호 및 보안): 이 프로그램을 **실행하는 터미널 앱**에 아래를 허용합니다.
    - **손쉬운 사용** — 입력 주입, 컨트롤 식별
@@ -470,7 +470,20 @@ CGDisplayCreateImage(메인 디스플레이)            원본 2048×1152 (약 1
 | `CU_STRICT_POINTER` | (꺼짐) | `1`이면 포인터가 6pt 넘게 저절로 움직일 때도 중단 |
 | `CU_ASK` | `auto` | 승인 모드 기본값 (`auto`/`all`/`matters`/`never`) |
 
-`src/config.js`에서 `maxTurns(20)`, `maxSteps(8)`, `shotWidth(1280)`, `requestTimeoutMs(90000)`도 조정할 수 있습니다.
+`src/config.js`에서 `maxSteps(12)`, `requestTimeoutMs(90000)`, `settleMs(400)`, `settleOpenMs(1200)`, `settlePollMs(30)`, `settleSteady(1)`도 조정할 수 있습니다.
+
+| 변수 | 기본값 | 설명 |
+|---|---|---|
+| `CU_MAX_TURNS` | `100` | 요청당 모델 왕복 상한 |
+| `CU_SHOT_WIDTH` | `1280` | 모델에 보내는 이미지의 긴 변(px) |
+| `CU_FULL_SCREEN` | (꺼짐) | `1`이면 창 단위 캡처를 끄고 전체 화면을 보냄 |
+
+### 속도 개선 (freefall에서 옮겨 온 것)
+- **창 단위 캡처**: 맨 앞 앱의 창만 잘라 보냅니다(둘레 24pt 여백). 창 크기를 모르거나 너무 작거나 맨 앞이 이 터미널이면 전체 화면입니다. 모델의 0~1000 좌표는 **모델이 본 영역**(`Agent.snap()`이 저장한 `area`) 기준으로 화면 좌표로 변환됩니다.
+- **한 번에 더 많이 묶기**: 프롬프트와 tool 설명을 "확실한 단계는 한 호출에 묶기"로 바꾸고 `maxSteps`를 8에서 12로 올렸습니다.
+- **화면이 바뀐 뒤 좌표 단계 건너뛰기**: 한 배치 안에서 화면이 바뀌면, 뒤따르는 `click`/`double_click`/`right_click`/`move`는 옛 화면의 좌표라서 건너뛰고 새 스크린샷을 받습니다. `type`, `press`, `wait`는 계속 실행됩니다.
+- **`settle()` 단축**: 일반 최대 850ms → 400ms, `open` 1400ms → 1200ms, 폴링 40ms → 30ms, 안정 판정 2회 → 1회.
+- 반응이 느린 앱에서 `No visible change`로 멈추면 `settleMs`를 600 정도로 올리세요. 이 개선의 전체 속도 효과는 아직 측정하지 않았습니다(캡처만: 전체 117ms → 창 54ms).
 
 ## 8. Opensky와의 차이
 

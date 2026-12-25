@@ -11,6 +11,7 @@ const { parseChord } = require("./keys");
 const { mutates, sameControl } = require("./guard");
 const run = promisify(execFile);
 
+// d: the part of the display (points) the model's picture shows.
 const toPoint = (d, s) => ({ x: d.x + (s.x / 1000) * d.w, y: d.y + (s.y / 1000) * d.h });
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
@@ -18,7 +19,9 @@ class Executor {
   constructor({ guard, approve, log = () => {}, screen }) {
     Object.assign(this, { guard, approve, log, screen });
     this.last = q.cursor();
+    this.area = null; // part of the display the model's last picture showed
   }
+  setArea(area) { this.area = area; }
   // Someone else moved the mouse, clicked or typed since we last looked.
   checkTakeover(signal) {
     signal.throwIfAborted();
@@ -40,7 +43,8 @@ class Executor {
   // Runs one batch. Returns text for the model; throws to stop the whole request.
   async runBatch(steps, signal) {
     const notes = [];
-    const display = q.display();
+    const display = this.area || q.display();
+    this.moved = false; // the screen changed during this batch
     // The baseline is "where the pointer is as this batch starts". Movement
     // while the model was thinking is not a takeover of this batch.
     this.last = q.cursor();
@@ -56,6 +60,11 @@ class Executor {
   async runStep(step, display, signal, more) {
     const a = step.action;
     this.checkTakeover(signal);
+    // After the screen changed, a position from the old picture points at
+    // something else. Typing and keys still run; anything that needs a position
+    // waits for the new picture.
+    if (this.moved && step.x != null && (a.includes("click") || a === "move"))
+      return { stop: true, text: "The screen changed earlier in this batch, so this position is out of date. Remaining actions were skipped. Look at the new image and send them again." };
     const point = step.x != null ? toPoint(display, step) : null;
     const pointer = a.includes("click") || a === "move" || (a === "scroll" && point);
     // Identify the control first (read-only), so the question can name it.
@@ -125,24 +134,27 @@ class Executor {
   // "no effect" sooner than before.
   async settle(step, before, more) {
     if (!mutates(step)) return { text: "" };
-    const limit = (step.action === "open" ? 900 : 350) + 500;
+    const limit = step.action === "open" ? cfg.settleOpenMs : cfg.settleMs;
     const started = performance.now();
     let changed = !before; // nothing to compare with: assume it did
     let latest = before;
     let steady = 0;
     while (before && performance.now() - started < limit) {
-      await sleep(40);
+      await sleep(cfg.settlePollMs);
       const now = this.screen.snapshot().thumb;
       if (this.screen.changed(before, now)) {
         // The first changed sample starts the count; later ones must match it.
         steady = changed && latest !== before && !this.screen.changed(latest, now) ? steady + 1 : 0;
         changed = true;
         latest = now;
-        if (steady >= 2) break; // changed, and has stopped moving
+        if (steady >= cfg.settleSteady) break; // changed, and has stopped moving
       }
     }
     this.guard.after(step, changed);
-    if (changed) return { text: "The screen changed. Check the result in the new image before continuing." };
+    if (changed) {
+      this.moved = true;
+      return { text: "The screen changed. Check the result in the new image before continuing." };
+    }
     return {
       stop: true,
       text: "No visible change. Inspect the new image. Do not repeat this input or assume it worked." +
